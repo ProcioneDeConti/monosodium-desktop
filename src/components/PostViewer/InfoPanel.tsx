@@ -92,7 +92,7 @@ export function InfoPanel({ site, post, onOpenProfile, onOpenPool, onSearch }: I
           </span>
         </button>
       )}
-      <CopyableField label="Score" value={`${post.score.total} (+${post.score.up}/-${post.score.down})`} />
+      <CopyableField label="Score" value={`${post.score.total} (+${post.score.up}/-${Math.abs(post.score.down)})`} />
       <CopyableField label="Favorites" value={String(post.fav_count)} />
       <CopyableField label="Rating" value={RATING_LABEL[post.rating] ?? post.rating} />
       <CopyableField label="Dimensions" value={`${post.file.width} × ${post.file.height}`} />
