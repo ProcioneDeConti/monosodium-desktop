@@ -27,7 +27,7 @@ const STACK: { group: string; items: string[] }[] = [
       "Tailwind CSS v4",
       "TanStack Query",
       "Zustand",
-      "masonic",
+      "TanStack Virtual",
       "lucide-react",
     ],
   },

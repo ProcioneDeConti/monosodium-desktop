@@ -84,14 +84,14 @@ function mediaKindOf(post: Post) {
 
 
 /** URLs that have already faded in once this session - outside component state because
- *  `masonic` unmounts thumbnails that scroll past its overscan window and remounts them when
+ *  the virtualized grid unmounts thumbnails that scroll past its overscan window and remounts them when
  *  they scroll back into view, which would otherwise reset `loaded` to false and replay the
  *  skeleton/fade-in on every scroll pass even though the browser already has the image cached
  *  (the actual cause of the flicker; the image itself loads instantly from cache, only the
  *  from-scratch fade animation was visible). */
 const loadedThumbUrls = new Set<string>();
 
-/** Post ids whose entrance animation already played - same masonic remount reasoning as above,
+/** Post ids whose entrance animation already played - same grid remount reasoning as above,
  *  so scrolling back up doesn't ripple the grid in again. */
 const enteredIds = new Set<number>();
 
@@ -158,7 +158,7 @@ function PostThumbnailImpl({
   const [loaded, setLoaded] = useState(() => !!thumbUrl && loadedThumbUrls.has(thumbUrl));
   const [errored, setErrored] = useState(false);
   // The hover action cluster is only mounted while the pointer is actually over this cell -
-  // masonic keeps a couple of viewport-heights of cells mounted, so a permanently-mounted
+  // the grid keeps about a viewport-height either side of cells mounted, so a permanently-mounted
   // (just visually hidden) cluster meant thousands of extra nodes + SVG icons resident.
   const [hovered, setHovered] = useState(false);
   // Live preview for video / animated posts: the static `preview` jpg is swapped for the real
@@ -456,7 +456,7 @@ function PostThumbnailImpl({
   );
 }
 
-/** `masonic` mounts/unmounts cells as they scroll through the overscan window and re-renders the
+/** The virtualized grid mounts/unmounts cells as they scroll through the overscan window and re-renders the
  *  visible set on every grid state change; memoising keeps a thumbnail whose props are unchanged
  *  from repainting its whole subtree each pass. */
 export const PostThumbnail = memo(PostThumbnailImpl);

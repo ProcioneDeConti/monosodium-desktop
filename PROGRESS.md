@@ -2502,3 +2502,10 @@ live call before implementing (per user instruction - no more guessing).
   every site. Each row shows your avatar on that site (looked up when the menu opens), and the
   current site gets an accent ring, a check badge and its reachability. The ring is wrapper padding,
   not `ring-*`, because MenuItem's label span truncates and clipped it.
+- [x] **Refresh not picking up new posts; grid moved to TanStack Virtual** (unreleased) Refresh
+  sometimes left the old posts on screen until a full restart. Two fixes: the query client now uses
+  `networkMode: "always"` (every request goes through Tauri IPC, so WebView2's online/offline
+  state is meaningless, and a stuck "offline" parked every fetch as paused), and the grid swapped
+  `masonic` for `@tanstack/react-virtual` lanes. masonic cached cell positions per index, which
+  went stale when a refresh replaced the list. Cell heights are now computed from aspect ratios,
+  never measured, and lanes aren't cached (`gridLayout.test.ts` guards that). Not yet live-tested.

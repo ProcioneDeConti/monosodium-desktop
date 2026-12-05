@@ -446,7 +446,7 @@ function App() {
 
 
   // Flatten pages, de-duping by id. Numbered pagination for `order:random` (and any transient
-  // overlap at a page boundary) can hand back a post that's already on screen; masonic keys
+  // overlap at a page boundary) can hand back a post that's already on screen; the grid keys
   // cells by `post.id`, so a duplicate would collide. Dropping repeats here keeps the grid and
   // the viewer's index mapping clean.
   const posts = useMemo(() => {

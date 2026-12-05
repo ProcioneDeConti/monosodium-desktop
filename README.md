@@ -84,7 +84,7 @@ The first `cargo` build pulls a few hundred crates and takes a minute or two; bu
 
 ## Tech stack
 
-Tauri 2 (Rust), React 19 + TypeScript + Vite, Tailwind CSS v4, TanStack Query, Zustand, and `masonic` for the virtualized masonry grid.
+Tauri 2 (Rust), React 19 + TypeScript + Vite, Tailwind CSS v4, TanStack Query, Zustand, and TanStack Virtual for the virtualized masonry grid.
 
 ## License
 

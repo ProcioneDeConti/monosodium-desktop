@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useInfiniteLoader, useMasonry, usePositioner, useResizeObserver } from "masonic";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowUp, EyeOff, SearchX } from "lucide-react";
 import { EmptyState } from "../ui/EmptyState";
 import { BlacklistedResultsHelp, NoResultsHelp } from "./NoResultsHelp";
 import { mascotReact } from "../../state/mascotStore";
-import { isVideo, playableUrl, type Post } from "../../models/post";
+import { aspectRatio, isVideo, playableUrl, type Post } from "../../models/post";
 import { setMorph, withViewTransition } from "../../lib/theme";
 
 /** How long after the grid mounts newly mounted cells still get the entrance ripple. */
@@ -57,23 +57,44 @@ interface PostGridProps {
 /** Last scroll offset per result list, for the session (module-level so it outlives the grid's
  *  remount-per-search `key`). */
 const savedScrollTops = new Map<string, number>();
-/** Cap on scroll steps when revealing a not-yet-laid-out cell after closing the viewer. */
-const MAX_REVEAL_STEPS = 60;
 /** Show the jump-to-top button once scrolled this many viewport heights down. */
 const JUMP_TOP_AFTER_SCREENS = 2;
 const FLASH_MS = 1400;
 
 const GUTTER_PX = 8;
-/** How long after the last scroll event to keep treating the grid as "scrolling" (masonic uses
- *  this to disable pointer events / hint the browser to skip paint work while flinging). */
-const SCROLL_IDLE_MS = 150;
+/** Vertical padding above the first row / below the last, inside the scroll container. */
+const PAD_Y_PX = 12;
+/** Start fetching the next page once the rendered range is within this many rows of the end. */
+const LOAD_AHEAD_ROWS = 4;
+
+interface CellPos {
+  top: number;
+  left: number;
+  height: number;
+}
+
+type RenderCell = (index: number, post: Post) => React.ReactNode;
+
+/** Memoized per cell so scrolling (which re-renders the grid every frame the visible range moves)
+ *  doesn't re-render every on-screen thumbnail - only cells whose post, index or renderer changed. */
+const GridCell = memo(function GridCell({ index, post, render }: { index: number; post: Post; render: RenderCell }) {
+  return <>{render(index, post)}</>;
+});
 
 /** A Pinterest-style masonry grid (variable-height cells sized from each post's own aspect
- *  ratio, packed into whichever column is currently shortest) via `masonic`, matching the
- *  reference Android app's LazyVerticalStaggeredGrid look. `masonic`'s batteries-included
- *  `<Masonry>`/`<MasonryScroller>` only track the browser `window`'s scroll position, but this
- *  grid scrolls inside its own bounded container (the shell header stays fixed above it), so
- *  `useMasonry` is driven directly from this component's own scroll/resize state instead. */
+ *  ratio, packed into whichever column is currently shortest), matching the reference Android
+ *  app's LazyVerticalStaggeredGrid look. Virtualized with TanStack Virtual's `lanes` (one lane per
+ *  column) over this component's own bounded scroll container (the shell header stays fixed above
+ *  it).
+ *
+ *  Every cell's height is known up front - `colWidth / aspectRatio(post)`, exactly what
+ *  PostThumbnail's CSS `aspect-ratio` box resolves to - so nothing is ever measured from the DOM.
+ *  With `laneAssignmentMode: "measured"` and no `measureElement`, the virtualizer never caches a
+ *  lane per index either: the whole layout is a pure function of (posts, column width), rebuilt
+ *  whenever `getItemKey`'s identity changes (it's memoized on exactly those inputs). That's the
+ *  point of the swap from masonic, whose per-index position cache went stale whenever the list was
+ *  replaced rather than appended to (a refresh with new uploads, a blacklist toggle). Appending a
+ *  page rebuilds too, but the packing is deterministic, so cells already on screen don't move. */
 export function PostGrid({
   site,
   posts,
@@ -101,7 +122,7 @@ export function PostGrid({
 
   // Hover quick-actions on each thumbnail (favourite / upvote / download) - wired here rather
   // than threaded through every PostGrid caller. `mutate` and the store selectors are all
-  // referentially stable, so the callbacks below stay stable and don't churn masonic's cells.
+  // referentially stable, so the callbacks below stay stable and don't churn the grid's cells.
   const canInteract = useAccountStore((s) => s.isAuthenticated(site));
   const downloadDir = useSettingsStore((s) => s.downloadDir);
   const enqueueDownload = useDownloadsStore((s) => s.enqueue);
@@ -126,12 +147,12 @@ export function PostGrid({
     },
     [downloadDir, enqueueDownload],
   );
-  const scrollIdleTimer = useRef<number | undefined>(undefined);
   const scrollRafPending = useRef(false);
 
   const [size, setSize] = useState({ width: 0, height: 0 });
+  // Tracked here rather than read off the virtualizer: it only re-renders when the visible
+  // *range* changes, but the page indicator / jump-to-top / end-of-results checks need the offset.
   const [scrollTop, setScrollTop] = useState(0);
-  const [isScrolling, setIsScrolling] = useState(false);
   // Keyboard navigation: a focus ring you move with the arrows / h-j-k-l, Enter (or Space) to
   // open - or, in selection mode, to toggle-select. Only acts while the grid container holds
   // focus. `null` = no ring yet.
@@ -148,11 +169,9 @@ export function PostGrid({
   }, []);
 
   // Coalesce scroll events to one state update per frame - the raw event can fire several times
-  // between paints, and each `setScrollTop` re-runs this component (and masonic's whole layout
-  // pass). `isScrolling` is set eagerly so masonic can start skipping paint work immediately.
-  // The ripple-in only plays for the cells mounted with the first page, right after this grid
-  // mounts (new search/refresh remount it) - and never once the user has scrolled. Cells masonic
-  // mounts while scrolling must appear instantly: with the ripple, each sat invisible through its
+  // between paints. The ripple-in only plays for the cells mounted with the first page, right
+  // after this grid mounts (new search remounts it) - and never once the user has scrolled. Cells
+  // mounted while scrolling must appear instantly: with the ripple, each sat invisible through its
   // stagger delay + fade, leaving cell/row-shaped gaps if you scrolled right after a load.
   const gridMountedAt = useRef(performance.now());
   const entranceOpen = useRef(true);
@@ -160,9 +179,6 @@ export function PostGrid({
   const onScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
     entranceOpen.current = false;
-    setIsScrolling(true);
-    window.clearTimeout(scrollIdleTimer.current);
-    scrollIdleTimer.current = window.setTimeout(() => setIsScrolling(false), SCROLL_IDLE_MS);
     if (scrollRafPending.current) return;
     scrollRafPending.current = true;
     requestAnimationFrame(() => {
@@ -172,9 +188,9 @@ export function PostGrid({
     });
   }, [scrollKey]);
 
-  // Restore the remembered offset on mount. Cells are measured lazily as they mount, so the
-  // content height grows while we approach the target - keep re-applying for a few frames until
-  // it sticks (or give up after ~half a second and leave the user wherever it got to).
+  // Restore the remembered offset on mount. The full content height is known as soon as the
+  // container has a width, but that's a frame or two after mount - keep re-applying until it
+  // sticks (or give up after ~half a second and leave the user wherever it got to).
   const restoringRef = useRef(false);
   useEffect(() => {
     const target = scrollKey ? savedScrollTops.get(scrollKey) : undefined;
@@ -199,51 +215,74 @@ export function PostGrid({
     };
   }, [scrollKey]);
 
-  useEffect(() => () => window.clearTimeout(scrollIdleTimer.current), []);
-
   const visible = useMemo(
     () => visiblePosts(posts, blacklistEntries, blacklistDisabled),
     [posts, blacklistEntries, blacklistDisabled],
   );
 
-  // masonic assumes `items` only ever grows (pagination) or is replaced wholesale (a remount);
-  // if it ever gets *shorter* than what the positioner already has cells cached for - e.g. the
-  // refresh button discarding every page but the first - it throws trying to render a now-gone
-  // index, taking the whole tree down with it (see masonic's throwWithoutData). Comparing against
-  // the previous render's length here, synchronously, catches that before `useMasonry` below ever
-  // sees the shrunk array; masonic's own `usePositioner` uses this same "ref as previous-render
-  // memory" pattern internally.
+  // Jump back to the top when the list is replaced rather than appended to: it shrank (refresh
+  // discarding every page but the first, a blacklist toggle), or its first post changed (a
+  // refresh that brought in new uploads usually comes back the *same* length, but pagination only
+  // ever appends, so a different first post means a replacement). Checked on the unfiltered
+  // `posts` so a blacklist toggle doesn't count twice. Otherwise you'd land on an arbitrary
+  // stretch of the new list. "Ref as previous-render memory", compared synchronously in render.
   const prevVisibleLength = useRef(visible.length);
+  const prevFirstId = useRef(posts[0]?.id);
   const resetNonce = useRef(0);
-  if (visible.length < prevVisibleLength.current) {
+  if (
+    visible.length < prevVisibleLength.current ||
+    (prevFirstId.current !== undefined && posts[0]?.id !== prevFirstId.current)
+  ) {
     resetNonce.current += 1;
   }
   prevVisibleLength.current = visible.length;
+  prevFirstId.current = posts[0]?.id;
 
-  // Scrolling back to top alongside that reset avoids landing on a now-empty stretch of the
-  // (much shorter) post-refresh list - deferred to an effect since it's a real DOM side effect,
-  // not something to do inline during render.
   useLayoutEffect(() => {
     if (resetNonce.current > 0) containerRef.current?.scrollTo({ top: 0 });
   }, [resetNonce.current]);
 
-  // A fresh positioner clears masonic's cached cell positions - needed whenever the
-  // *composition* of `visible` can reshuffle (items inserted/removed mid-array, not just
-  // appended via pagination), since masonic otherwise assumes index N always refers to the
-  // same item. A brand new search gets a clean slate for free because App.tsx keys this whole
-  // component by site+query; a column-width change (thumbnail slider, window resize) is handled
-  // below by the resize observer instead of a reset, since the cell's *content* didn't change.
-  const positioner = usePositioner(
-    { width: size.width, columnWidth: thumbnailSizePx, columnGutter: GUTTER_PX },
-    // gridMode too: every cell height changes at once, so re-pack from scratch rather than
-    // nudging each cell through the resize observer (which would keep the old column choices).
-    [blacklistDisabled, blacklistEntries, resetNonce.current, uniform],
+  // --- layout ---
+  // Same column math masonic used: as many `thumbnailSizePx` columns as fit, then stretched to
+  // fill the row exactly.
+  const columns = Math.max(1, Math.floor((size.width + GUTTER_PX) / (thumbnailSizePx + GUTTER_PX)));
+  const colWidth = Math.max(1, Math.floor((size.width - GUTTER_PX * (columns - 1)) / columns));
+
+  const layout = useMemo(
+    () => ({
+      ids: visible.map((p) => p.id),
+      heights: visible.map((p) => (uniform ? colWidth : colWidth / aspectRatio(p))),
+    }),
+    [visible, colWidth, uniform],
   );
-  // Re-measures a cell's actual rendered height (its CSS `aspect-ratio` box resolves to a new
-  // pixel height whenever the column width changes) and repositions everything below it -
-  // without this, a thumbnail-size change or window resize would keep using stale cached
-  // heights from the old column width and cells would overlap/gap incorrectly.
-  const resizeObserver = useResizeObserver(positioner);
+  // Its identity is what tells the virtualizer to rebuild every position - see the doc comment.
+  const getItemKey = useCallback((i: number) => layout.ids[i] ?? i, [layout]);
+  const estimateSize = useCallback((i: number) => layout.heights[i] ?? colWidth, [layout, colWidth]);
+
+  const virtualizer = useVirtualizer({
+    count: visible.length,
+    getScrollElement: () => containerRef.current,
+    estimateSize,
+    getItemKey,
+    lanes: columns,
+    laneAssignmentMode: "measured",
+    gap: GUTTER_PX,
+    paddingStart: PAD_Y_PX,
+    paddingEnd: PAD_Y_PX,
+    // Items each side of the viewport (the range is widened to whole rows). About one screen
+    // each way covers a fast fling without popping, without keeping lots of thumbnail DOM resident.
+    overscan: columns * Math.max(2, Math.ceil((size.height || 800) / colWidth)),
+    enabled: size.width > 0,
+  });
+  const virtualItems = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
+  // Populated by the two calls above; one entry per item, all known up front.
+  const measurements = virtualizer.measurementsCache;
+
+  const posOf = (index: number): CellPos | undefined => {
+    const m = measurements[index];
+    return m ? { top: m.start, left: m.lane * (colWidth + GUTTER_PX), height: m.size } : undefined;
+  };
 
   // Mascot "that's everything" - once per search, when the user has actually scrolled down to the
   // bottom of a result set with no further pages (a one-screen result doesn't count).
@@ -256,16 +295,13 @@ export function PostGrid({
     mascotReact("endOfResults");
   }, [scrollTop, hasNextPage, isFetchingNextPage, visible.length]);
 
-  const loadMore = useInfiniteLoader(
-    async () => {
-      if (hasNextPage && !isFetchingNextPage) onLoadMore();
-    },
-    { isItemLoaded: (index) => index < visible.length, minimumBatchSize: 30, threshold: 8 },
-  );
+  // Infinite scroll: fetch the next page once the rendered range gets near the end of the list.
+  const lastRendered = virtualItems.length ? virtualItems[virtualItems.length - 1].index : -1;
+  useEffect(() => {
+    if (lastRendered < 0 || !hasNextPage || isFetchingNextPage) return;
+    if (lastRendered >= visible.length - 1 - columns * LOAD_AHEAD_ROWS) onLoadMore();
+  }, [lastRendered, visible.length, columns, hasNextPage, isFetchingNextPage, onLoadMore]);
 
-  // Stable identity so masonic keeps its per-cell React.memo intact - a fresh render function
-  // every pass forces every visible thumbnail to re-render on any parent state change (scroll
-  // included).
   // Opening a post morphs its thumbnail into the viewer (View Transitions - lib/theme.ts). Images
   // only: the viewer's morph target is ZoomableImage's preview placeholder, videos have none.
   const openPost = useCallback(
@@ -283,9 +319,10 @@ export function PostGrid({
     [onPostClick],
   );
 
-
-  const renderCell = useCallback(
-    ({ index, data }: { index: number; data: Post }) => {
+  // Stable identity so GridCell's memo holds - a fresh render function every pass would
+  // re-render every visible thumbnail on any parent state change (scroll included).
+  const renderCell = useCallback<RenderCell>(
+    (index, data) => {
       const blacklisted = blacklistDisabled && isBlacklisted(blacklistEntries, data);
       return (
         <PostThumbnail
@@ -334,37 +371,20 @@ export function PostGrid({
     ],
   );
 
-  const grid = useMasonry({
-    positioner,
-    resizeObserver,
-    items: visible,
-    height: size.height || 1,
-    scrollTop,
-    isScrolling,
-    // How many viewport-heights of off-screen cells to keep mounted. Each PostThumbnail is a
-    // dozen-odd nodes plus SVG icons, so 3 was a lot of resident DOM on a large monitor; 2 still
-    // covers a fast fling without popping.
-    overscanBy: 2,
-    itemHeightEstimate: thumbnailSizePx,
-    itemKey: (post) => post.id,
-    render: renderCell,
-    onRender: loadMore,
-  });
-
   // --- keyboard navigation ---
-  const columns = Math.max(1, positioner.columnCount);
 
   // Where a fresh focus ring starts: the first cell already on screen, not index 0 - seeding 0
   // makes the reveal effect below yank a scrolled grid back to the very top.
   const firstInView = useCallback((): number => {
     const el = containerRef.current;
     if (!el || visible.length === 0) return 0;
-    let best = Infinity;
-    positioner.range(el.scrollTop, el.scrollTop + el.clientHeight, (index) => {
-      if (index < best) best = index;
-    });
-    return Number.isFinite(best) ? Math.min(best, visible.length - 1) : 0;
-  }, [positioner, visible.length]);
+    const top = el.scrollTop;
+    const bottom = top + el.clientHeight;
+    for (const m of virtualizer.measurementsCache) {
+      if (m.end > top && m.start < bottom) return Math.min(m.index, visible.length - 1);
+    }
+    return 0;
+  }, [virtualizer, visible.length]);
 
   // Take keyboard focus on mount if nothing else holds it (e.g. right after a search submitted
   // from the search bar, which blurs itself), so arrows / h-j-k-l work without a click first.
@@ -397,39 +417,26 @@ export function PostGrid({
     return () => window.clearTimeout(t);
   }, [viewerIndex, visible.length]);
 
-  // Bring the focused cell into view. Uses the positioner's real measured box when the cell has
-  // been positioned. If it hasn't (e.g. you paged far ahead in the viewer), masonic only places
-  // cells in order as it renders them, so a row-height guess lands somewhere arbitrary in a
-  // masonry layout - instead step to the bottom of the laid-out content so masonic renders the
-  // next batch, and repeat (each `scrollTop` change re-runs this) until the cell has a real box.
-  // Only acts until the focused cell has been revealed once, and gives up after a bounded number
-  // of steps - otherwise every user scroll would yank the viewport back to the ring.
+  // Bring the focused cell into view - once per focus change, so a later user scroll isn't yanked
+  // back to the ring. Every cell's position is known up front (even far past the rendered range,
+  // e.g. after paging ahead in the viewer), so this is a single direct scroll. Re-runs when the
+  // layout changes so a ring set before the container had a width still gets revealed.
   const revealedIndex = useRef<number | null>(null);
-  const revealSteps = useRef(0);
+  const focusPos = focusIndex != null ? posOf(focusIndex) : undefined;
   useEffect(() => {
     if (focusIndex == null || revealedIndex.current === focusIndex) return;
     const el = containerRef.current;
-    if (!el) return;
-    const pos = positioner.get(focusIndex);
-    if (!pos) {
-      if (++revealSteps.current > MAX_REVEAL_STEPS) {
-        revealedIndex.current = focusIndex;
-        revealSteps.current = 0;
-        return;
-      }
-      const end = positioner.shortestColumn();
-      if (end > el.scrollTop + el.clientHeight - 1) el.scrollTo({ top: Math.max(0, end - el.clientHeight / 2) });
-      return;
-    }
+    if (!el || !focusPos) return;
     revealedIndex.current = focusIndex;
-    revealSteps.current = 0;
-    const top = pos.top;
-    const bottom = pos.top + pos.height;
+    const top = focusPos.top;
+    const bottom = focusPos.top + focusPos.height;
     const pad = 14;
     if (top < el.scrollTop + pad) el.scrollTo({ top: Math.max(0, top - pad) });
     else if (bottom > el.scrollTop + el.clientHeight - pad)
       el.scrollTo({ top: bottom - el.clientHeight + pad });
-  }, [focusIndex, scrollTop, positioner, columns, thumbnailSizePx]);
+    // focusPos is derived from focusIndex + the layout; its fields are the real inputs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusIndex, focusPos?.top, focusPos?.height]);
 
   const onGridKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -492,8 +499,7 @@ export function PostGrid({
   const allHiddenByBlacklist = empty && posts.length > 0;
   const allHiddenAsSeen = empty && posts.length === 0 && hiddenSeenCount > 0;
 
-  const focusPos = focusIndex != null ? positioner.get(focusIndex) : undefined;
-  const flashPos = flashIndex != null ? positioner.get(flashIndex) : undefined;
+  const flashPos = flashIndex != null ? posOf(flashIndex) : undefined;
 
   // --- page markers ---
   // A masonry layout can't take a full-width divider without breaking column packing, so each
@@ -515,7 +521,7 @@ export function PostGrid({
   let currentPage = 1;
   const viewMid = scrollTop + size.height / 2;
   for (const { index, page } of pageStarts) {
-    const pos = positioner.get(index);
+    const pos = posOf(index);
     if (pos && pos.top <= viewMid) currentPage = page;
   }
   const showJumpTop = size.height > 0 && scrollTop > size.height * JUMP_TOP_AFTER_SCREENS;
@@ -541,38 +547,61 @@ export function PostGrid({
       tabIndex={0}
       role="grid"
       aria-label="Post results"
-      className="h-full overflow-y-auto px-3 py-3 focus:outline-none"
+      className="h-full overflow-y-auto px-3 focus:outline-none"
     >
       {empty ? (
-        allHiddenAsSeen ? (
-          <EmptyState
-            icon={<EyeOff />}
-            title={`You've already seen all ${hiddenSeenCount} loaded post${hiddenSeenCount === 1 ? "" : "s"}`}
-            hint={
-              hasNextPage
-                ? "Scroll-skipping paused after a few pages. Turn off “Hide seen posts” in the View menu, or try a narrower search."
-                : "Nothing new here. Turn off “Hide seen posts” in the View menu to see them again."
-            }
-          />
-        ) : allHiddenByBlacklist ? (
-          <BlacklistedResultsHelp
-            posts={posts}
-            entries={blacklistEntries}
-            onShowBlacklisted={onShowBlacklisted}
-          />
-        ) : query != null && onSearch ? (
-          <NoResultsHelp site={site} query={query} onSearch={onSearch} />
-        ) : (
-          <EmptyState
-            mascot="sad"
-            icon={<SearchX />}
-            title="No posts matched"
-            hint="Try fewer tags, or more general ones. Check your spelling and any excluded (−) tags too."
-          />
-        )
+        <div className="py-3">
+          {allHiddenAsSeen ? (
+            <EmptyState
+              icon={<EyeOff />}
+              title={`You've already seen all ${hiddenSeenCount} loaded post${hiddenSeenCount === 1 ? "" : "s"}`}
+              hint={
+                hasNextPage
+                  ? "Scroll-skipping paused after a few pages. Turn off “Hide seen posts” in the View menu, or try a narrower search."
+                  : "Nothing new here. Turn off “Hide seen posts” in the View menu to see them again."
+              }
+            />
+          ) : allHiddenByBlacklist ? (
+            <BlacklistedResultsHelp
+              posts={posts}
+              entries={blacklistEntries}
+              onShowBlacklisted={onShowBlacklisted}
+            />
+          ) : query != null && onSearch ? (
+            <NoResultsHelp site={site} query={query} onSearch={onSearch} />
+          ) : (
+            <EmptyState
+              mascot="sad"
+              icon={<SearchX />}
+              title="No posts matched"
+              hint="Try fewer tags, or more general ones. Check your spelling and any excluded (−) tags too."
+            />
+          )}
+        </div>
       ) : (
-        <div className="relative">
-          {size.width > 0 && grid}
+        <div
+          className="relative"
+          style={{
+            height: totalSize,
+            // Skip hover hit-testing on cells sliding under the cursor mid-fling.
+            pointerEvents: virtualizer.isScrolling ? "none" : undefined,
+          }}
+        >
+          {size.width > 0 &&
+            virtualItems.map((item) => {
+              const post = visible[item.index];
+              if (!post) return null;
+              return (
+                <div
+                  key={item.key}
+                  role="gridcell"
+                  className="absolute"
+                  style={{ top: item.start, left: item.lane * (colWidth + GUTTER_PX), width: colWidth }}
+                >
+                  <GridCell index={item.index} post={post} render={renderCell} />
+                </div>
+              );
+            })}
           {focusPos && (
             <div
               className="pointer-events-none absolute z-[5] rounded-[var(--radius-md)] outline outline-2
@@ -580,7 +609,7 @@ export function PostGrid({
               style={{
                 top: focusPos.top,
                 left: focusPos.left,
-                width: positioner.columnWidth,
+                width: colWidth,
                 height: focusPos.height,
               }}
             />
@@ -592,13 +621,13 @@ export function PostGrid({
               style={{
                 top: flashPos.top,
                 left: flashPos.left,
-                width: positioner.columnWidth,
+                width: colWidth,
                 height: flashPos.height,
               }}
             />
           )}
           {pageStarts.map(({ index, page }) => {
-            const pos = positioner.get(index);
+            const pos = posOf(index);
             if (!pos) return null;
             return (
               <div

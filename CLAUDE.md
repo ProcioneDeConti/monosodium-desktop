@@ -122,18 +122,18 @@ src/
     shell/AppShell.tsx        top bar: title, SearchBar, site toggle, thumbnail-size slider,
                                Favorites/Profile shortcuts
     SearchBar/SearchBar.tsx   tag-chip input + live category-colored autocomplete
-    PostGrid/                 Pinterest-style virtualized masonry grid via `masonic` (variable
-                               cell height from each post's own aspect ratio via
-                               `models/post.ts`'s `aspectRatio()`, clamped [0.5, 2] like the
-                               reference app's PostThumbnail; packed into whichever column is
-                               shortest), resizable columns, caution-stripe for blacklisted-but-
-                               shown posts. `masonic`'s own `<Masonry>` only tracks browser
-                               `window` scroll, so this grid drives `useMasonry` from its own
-                               bounded scroll container instead (the shell header stays fixed
-                               above it) - see the doc comment in `PostGrid.tsx` for the
-                               resize-observer wiring that keeps cell positions correct when the
-                               column width changes, and why a new search remounts it via a
-                               `key` in `App.tsx` rather than trying to reconcile in place
+    PostGrid/                 Pinterest-style virtualized masonry grid via TanStack Virtual
+                               `lanes` (one lane per column; variable cell height from each
+                               post's own aspect ratio via `models/post.ts`'s `aspectRatio()`,
+                               clamped [0.5, 2] like the reference app's PostThumbnail; packed
+                               into whichever column is shortest), resizable columns, caution-
+                               stripe for blacklisted-but-shown posts. Heights are computed, never
+                               measured, and lanes aren't cached per index (`laneAssignmentMode:
+                               "measured"`), so the layout is a pure function of (posts, column
+                               width) - see the doc comment in `PostGrid.tsx` and
+                               `gridLayout.test.ts`. Replaced `masonic` (2026-12), whose per-index
+                               position cache went stale on refresh. A new search still remounts
+                               the grid via a `key` in `App.tsx`
     PostViewer/                full-screen overlay: ZoomableImage (wheel-zoom/pan) or
                                VideoPlayer (custom loop/speed/mute controls) + TagsPanel/TagChip
                                (colored pill chips grouped by category, matching the reference
