@@ -2510,7 +2510,7 @@ live call before implementing (per user instruction - no more guessing).
   went stale when a refresh replaced the list. Cell heights are now computed from aspect ratios,
   never measured, and lanes aren't cached (`gridLayout.test.ts` guards that). Not yet live-tested.
 
-  **Still there in v1.29.2: real cause found** (unreleased). Neither of the above was it. `refresh()`
+  **Still there in v1.29.2: real cause found** (v1.29.3). Neither of the above was it. `refresh()`
   trims the list to page 1 and refetches; the grid, still scrolled down (or tall enough that page 1
   doesn't fill it), immediately calls `fetchNextPage()`, and TanStack's default
   `cancelRefetch: true` lets that **cancel the in-flight refetch**. Page 2 was then fetched from
