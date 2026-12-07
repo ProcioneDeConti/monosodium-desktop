@@ -405,6 +405,15 @@ fn redirect_policy() -> Policy {
     })
 }
 
+/// Through the VPN (`net::guarded_client_builder`'s plain `socks5`), reqwest hands the proxy only
+/// the *first* resolved address - no fallback to the rest. Dual-stack hosts (everything behind
+/// Cloudflare: Danbooru, Rule34.xxx, FurAffinity) list IPv6 first on an IPv6-capable machine, and
+/// a tunnel without IPv6 then fails every request ("error sending request"). IPv4 first; stable
+/// sort, so an IPv6-only host still gets its own addresses.
+fn prefer_ipv4(addrs: &mut [SocketAddr]) {
+    addrs.sort_by_key(|a| a.is_ipv6());
+}
+
 struct PublicOnlyResolver;
 
 impl Resolve for PublicOnlyResolver {
@@ -412,9 +421,12 @@ impl Resolve for PublicOnlyResolver {
         Box::pin(async move {
             let host = name.as_str().to_string();
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            let public: Vec<SocketAddr> = addrs.into_iter().filter(|a| is_public_ip(a.ip())).collect();
+            let mut public: Vec<SocketAddr> = addrs.into_iter().filter(|a| is_public_ip(a.ip())).collect();
             if public.is_empty() {
                 return Err(format!("{host} resolves only to non-public addresses").into());
+            }
+            if crate::net::proxy_port().is_some() {
+                prefer_ipv4(&mut public);
             }
             Ok(Box::new(public.into_iter()) as Addrs)
         })
@@ -2280,6 +2292,17 @@ pub fn cancel_recovery(token: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefer_ipv4_orders_v4_first_and_keeps_v6_only() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let mut dual = vec![a("[2606:4700:10::ac42:a3c4]:0"), a("104.20.18.254:0"), a("[2606:4700:10::6814:12fe]:0"), a("172.66.163.196:0")];
+        prefer_ipv4(&mut dual);
+        assert_eq!(dual, [a("104.20.18.254:0"), a("172.66.163.196:0"), a("[2606:4700:10::ac42:a3c4]:0"), a("[2606:4700:10::6814:12fe]:0")]);
+        let mut v6 = vec![a("[2606:4700:20::681a:b27]:0")];
+        prefer_ipv4(&mut v6);
+        assert_eq!(v6, [a("[2606:4700:20::681a:b27]:0")]);
+    }
 
     /// Smallest byte string `imagesize` accepts as a PNG of the given dimensions (signature + IHDR).
     fn png(w: u32, h: u32) -> Vec<u8> {
