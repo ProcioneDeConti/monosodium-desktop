@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { makePost } from "../test/makePost";
 import { parseBlacklist } from "../lib/blacklist";
 import type { Post } from "../models/post";
@@ -6,7 +7,7 @@ import type { Post } from "../models/post";
 const getPosts = vi.fn();
 vi.mock("../api/client", () => ({ e621Api: { getPosts: (...args: unknown[]) => getPosts(...args) } }));
 
-const { fetchLogicalPage, ownFavoritesRatings, paginationMode } = await import("./usePostsQuery");
+const { fetchLogicalPage, ownFavoritesRatings, paginationMode, LOAD_MORE_OPTIONS } = await import("./usePostsQuery");
 
 /** `n` posts with descending ids starting at `fromId`, all tagged `tag`. */
 function posts(n: number, fromId: number, tag = "ok"): Post[] {
@@ -89,5 +90,49 @@ describe("fetchLogicalPage", () => {
     const page = await fetchLogicalPage("e621", "cat", undefined, parseBlacklist("hidden"), "keyset");
     expect(getPosts.mock.calls.length).toBeLessThanOrEqual(20);
     expect(page.nextCursor).not.toBeNull();
+  });
+});
+
+describe("refresh vs. load-more (regression: refresh left the old posts on screen)", () => {
+  type Page = { ids: number[]; next: string };
+
+  async function run(loadMoreOpts: { cancelRefetch: boolean }) {
+    let newest = 100;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, networkMode: "always" } } });
+    const observer = new InfiniteQueryObserver<Page, Error, { pages: Page[] }, string[], string | undefined>(client, {
+      queryKey: ["posts"],
+      initialPageParam: undefined,
+      getNextPageParam: (last) => last.next,
+      // Page 1 is "the newest post and the two before it"; slow enough to overlap a load-more.
+      queryFn: async ({ pageParam }) => {
+        const top = pageParam ? Number(pageParam.slice(1)) - 1 : newest;
+        await new Promise((r) => setTimeout(r, pageParam ? 5 : 20));
+        return { ids: [top, top - 1, top - 2], next: `b${top - 2}` };
+      },
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    await observer.refetch();
+    await observer.fetchNextPage();
+
+    newest = 200; // new uploads land
+    // What refresh() does: trim to page 1, then refetch...
+    client.setQueryData<{ pages: Page[]; pageParams: unknown[] }>(["posts"], (d) =>
+      d && { pages: d.pages.slice(0, 1), pageParams: d.pageParams.slice(0, 1) },
+    );
+    const refreshed = observer.refetch();
+    // ...and the grid, now near the end of a shorter list, asks for more while it's in flight.
+    void observer.fetchNextPage(loadMoreOpts);
+    await refreshed;
+    await new Promise((r) => setTimeout(r, 40));
+    unsubscribe();
+    return observer.getCurrentResult().data!.pages[0].ids[0];
+  }
+
+  it("a load-more during a refresh no longer cancels it", async () => {
+    expect(await run(LOAD_MORE_OPTIONS)).toBe(200);
+  });
+
+  it("(TanStack's default cancelRefetch reproduces the bug)", async () => {
+    expect(await run({ cancelRefetch: true })).toBe(100);
   });
 });

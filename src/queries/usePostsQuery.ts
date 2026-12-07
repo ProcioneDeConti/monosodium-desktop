@@ -11,7 +11,8 @@
 // (blacklisted included) stay in the returned page so the grid's blacklist toggle can reveal
 // them again instantly without a refetch.
 
-import { useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useCallback } from "react";
+import { useInfiniteQuery,useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { e621Api } from "../api/client";
 import type { Post } from "../models/post";
 import type { Site } from "../models/site";
@@ -125,6 +126,14 @@ export async function fetchLogicalPage(
   return { posts: accumulated, nextCursor: apiPage ?? null };
 }
 
+/** Options for every infinite-scroll "load more". TanStack's default `cancelRefetch: true` lets a
+ *  fetchNextPage *cancel an in-flight refetch* - and right after Refresh that's exactly what
+ *  happened: `refresh()` trims the list to page 1, the grid (still scrolled down, or tall enough
+ *  that page 1 doesn't fill it) asks for more, the refetch is dropped, and page 2 is fetched from
+ *  the *old* page 1's cursor. The spinner stopped and the old posts stayed until a restart.
+ *  With `false`, a load-more during any fetch just joins it instead. */
+export const LOAD_MORE_OPTIONS = { cancelRefetch: false } as const;
+
 export function postsQueryKey(site: Site, tags: string, blacklistSignature: string) {
   return ["posts", site, tags, blacklistSignature] as const;
 }
@@ -183,5 +192,9 @@ export function usePostsQuery(
     return query.refetch();
   }
 
-  return { ...query, refresh };
+  // See LOAD_MORE_OPTIONS. `query.fetchNextPage` is a stable bound method, so this is too.
+  const { fetchNextPage: rawFetchNextPage } = query;
+  const fetchNextPage = useCallback(() => rawFetchNextPage(LOAD_MORE_OPTIONS), [rawFetchNextPage]);
+
+  return { ...query, fetchNextPage, refresh };
 }
