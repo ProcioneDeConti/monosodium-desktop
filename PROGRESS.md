@@ -2526,3 +2526,24 @@ live call before implementing (per user instruction - no more guessing).
   new `visible`) instead re-anchors: the topmost on-screen post (or the next still-shown one, if it
   was just hidden) goes back to the same offset from the viewport top, in a layout effect before
   paint. Not yet live-tested.
+- [x] **Grid once-over: intermittent resets, stuck highlight, lost place** (unreleased)
+  - **Blacklist edits restarted the whole search.** The blacklist was part of the posts query key,
+    so any change (a tag blacklisted from the viewer, or auto-sync quietly merging lines from the
+    Android app) started a new query. The grid unmounted behind "Loading posts…", the viewer
+    closed, and every loaded page was lost. That also made the previous entry's anchoring a no-op
+    for blacklist edits. The key no longer includes it: pages keep all raw posts, and the blacklist
+    only decides how far a fetch hops. If an edit hides every loaded post, the grid pulls one more
+    page before showing the all-hidden help.
+  - **A failed load-more replaced the whole grid** with "Couldn't load posts", and its Retry ran a
+    refresh back to page 1. The full error screen is now only for "nothing loaded". A failed
+    load-more or refresh keeps the grid and shows a small Retry banner.
+  - **Stuck pulse after closing the viewer.** The flash timer was cleaned up whenever
+    `visible.length` changed, so a page appending within 1.4s left the pulse on. It has its own
+    effect now.
+  - **Focus ring / flash followed the index, not the post**, so after a blacklist edit they sat on
+    whichever post slid into that slot. They're remapped by id now and cleared on a refresh.
+  - **Lost place on resize.** Window resize, the thumbnail slider and Masonry/Uniform kept the raw
+    scroll offset. The scroll anchor now covers any re-flow except a replaced list. Plain appends
+    are skipped so a fling isn't tugged.
+  - **Thumbnail stuck on "unavailable"** after one CDN error, even once a recovered copy arrived.
+    Loaded/errored state is keyed to the URL. Not yet live-tested.

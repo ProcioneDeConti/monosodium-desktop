@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowUp, EyeOff, SearchX } from "lucide-react";
+import { ArrowUp, EyeOff, RefreshCw, SearchX, TriangleAlert } from "lucide-react";
 import { EmptyState } from "../ui/EmptyState";
 import { BlacklistedResultsHelp, NoResultsHelp } from "./NoResultsHelp";
 import { mascotReact } from "../../state/mascotStore";
@@ -32,6 +32,8 @@ interface PostGridProps {
   isFetchingNextPage: boolean;
   hasNextPage: boolean;
   onLoadMore: () => void;
+  /** A load-more or refresh failed while posts were already showing: a small retry banner. */
+  loadError?: { message: string; onRetry: () => void } | null;
   onPostClick: (index: number) => void;
   /** Multi-select. When `selectionActive`, a thumbnail click toggles selection instead of
    *  opening the viewer; a ctrl/cmd/shift-click always toggles (and enters selection mode). */
@@ -107,6 +109,7 @@ export function PostGrid({
   isFetchingNextPage,
   hasNextPage,
   onLoadMore,
+  loadError = null,
   onPostClick,
   selectionActive = false,
   selectedIds,
@@ -157,6 +160,10 @@ export function PostGrid({
   // open - or, in selection mode, to toggle-select. Only acts while the grid container holds
   // focus. `null` = no ring yet.
   const [focusIndex, setFocusIndex] = useState<number | null>(null);
+  // Briefly pulsed cell after the viewer closes (see the viewer-close effect below).
+  const [flashIndex, setFlashIndex] = useState<number | null>(null);
+  // The focus index last scrolled into view (see the reveal effect below).
+  const revealedIndex = useRef<number | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -239,19 +246,36 @@ export function PostGrid({
   prevPostsLength.current = posts.length;
   prevFirstId.current = posts[0]?.id;
 
-  // Same posts, different filter (blacklisting a tag from the viewer, the show-blacklisted toggle):
-  // every cell below the change shifts, so the raw scroll offset would now point at a different
-  // stretch of the grid. Tracked so the anchoring effect only acts on exactly that case.
-  const prevPosts = useRef(posts);
-  const prevVisible = useRef(visible);
-  const filterOnlyChange = useRef(false);
-  if (visible !== prevVisible.current) filterOnlyChange.current = posts === prevPosts.current;
-  prevPosts.current = posts;
-  prevVisible.current = visible;
-
   useLayoutEffect(() => {
     if (resetNonce.current > 0) containerRef.current?.scrollTo({ top: 0 });
   }, [resetNonce.current]);
+
+  // Keep the focus ring and the close-flash on the same *post* when `visible` changes (a blacklist
+  // edit re-filters, a page appends, a post is patched in place), not the same index - an index
+  // would silently land on whichever post slid into that slot. If the post itself was hidden, the
+  // one after it takes the slot. A replaced list (refresh) clears both.
+  const focusIndexRef = useRef(focusIndex);
+  focusIndexRef.current = focusIndex;
+  const remapSeen = useRef({ visible, nonce: resetNonce.current });
+  useLayoutEffect(() => {
+    const prev = remapSeen.current;
+    remapSeen.current = { visible, nonce: resetNonce.current };
+    if (prev.visible === visible) return;
+    const replaced = prev.nonce !== resetNonce.current;
+    const newIndexOf = new Map(visible.map((p, i) => [p.id, i]));
+    const remap = (i: number | null): number | null => {
+      if (i == null || replaced || visible.length === 0) return null;
+      const id = prev.visible[i]?.id;
+      return (id == null ? undefined : newIndexOf.get(id)) ?? Math.min(i, visible.length - 1);
+    };
+    const f = focusIndexRef.current;
+    const nf = remap(f);
+    // Already on screen before -> still on screen after (the anchoring below keeps the viewport
+    // on the same posts), so don't let the reveal effect treat the new index as a fresh move.
+    if (revealedIndex.current === f) revealedIndex.current = nf;
+    setFocusIndex(nf);
+    setFlashIndex(remap);
+  }, [visible]);
 
   // --- layout ---
   // Same column math masonic used: as many `thumbnailSizePx` columns as fit, then stretched to
@@ -296,28 +320,42 @@ export function PostGrid({
   };
 
   // Scroll anchor: the topmost on-screen post and how far below the viewport top it sits, plus
-  // the id list it was measured against. When a filter-only change re-flows the grid, put the
-  // same post (or, if it was just hidden, the next one after it that's still shown) back at the
-  // same spot. Both effects are layout effects in this order, so the restore reads the anchor
-  // from the previous commit and the new scrollTop is applied before paint.
+  // the id list it was measured against. Whenever the grid re-flows without the list being
+  // replaced - a blacklist edit or the show-blacklisted toggle (cells below the change shift), a
+  // window resize, the thumbnail-size slider or the Masonry/Uniform switch (every cell moves) -
+  // put the same post (or, if it was just hidden, the next one after it that's still shown) back
+  // at the same spot. Without this the raw scroll offset is kept and lands you on an unrelated
+  // stretch of the grid. Both effects are layout effects in this order, so the restore reads the
+  // anchor from the previous commit and the new scrollTop is applied before paint.
   const anchorRef = useRef<{ ids: number[]; index: number; delta: number } | null>(null);
   const anchoredThisCommit = useRef(false);
+  const anchorSeen = useRef({ nonce: resetNonce.current, colWidth, columns, uniform });
   useLayoutEffect(() => {
-    if (!filterOnlyChange.current) return;
-    filterOnlyChange.current = false;
+    const prev = anchorSeen.current;
+    anchorSeen.current = { nonce: resetNonce.current, colWidth, columns, uniform };
     const a = anchorRef.current;
     const el = containerRef.current;
-    if (!a || !el || el.scrollTop <= 0) return;
+    // A replaced list jumps to the top instead (above).
+    if (prev.nonce !== resetNonce.current || !a || !el || el.scrollTop <= 0) return;
+    const geometryChanged =
+      prev.colWidth !== colWidth || prev.columns !== columns || prev.uniform !== uniform;
+    // Appending a page (or patching a post in place) never moves an already-placed cell - and
+    // re-applying an anchor recorded a frame ago would tug back a fling in progress.
+    if (!geometryChanged && a.ids.length <= layout.ids.length && a.ids.every((id, i) => layout.ids[i] === id)) {
+      return;
+    }
     const newIndexOf = new Map(layout.ids.map((id, i) => [id, i]));
     for (let i = a.index; i < a.ids.length; i++) {
       const j = newIndexOf.get(a.ids[i]);
       const m = j == null ? undefined : virtualizer.measurementsCache[j];
       if (!m) continue;
-      el.scrollTop = Math.max(0, m.start - a.delta);
+      const target = Math.max(0, m.start - a.delta);
+      if (Math.abs(el.scrollTop - target) < 1) return;
+      el.scrollTop = target;
       anchoredThisCommit.current = true;
       return;
     }
-  }, [visible, layout, virtualizer]);
+  }, [layout, columns, virtualizer]);
 
   useLayoutEffect(() => {
     // This commit's rendered range was computed for the pre-restore offset; the scroll event the
@@ -348,11 +386,24 @@ export function PostGrid({
   }, [scrollTop, hasNextPage, isFetchingNextPage, visible.length]);
 
   // Infinite scroll: fetch the next page once the rendered range gets near the end of the list.
+  // A blacklist edit can hide every post loaded so far. With nothing rendered the check below
+  // never fires, so pull one more page (whose fetch already hops past fully hidden raw pages)
+  // before settling on the "all hidden by your blacklist" help. Once per grid, so a blacklist
+  // that hides an entire tag can't walk its whole history unattended.
   const lastRendered = virtualItems.length ? virtualItems[virtualItems.length - 1].index : -1;
+  const allHiddenLoads = useRef(0);
   useEffect(() => {
-    if (lastRendered < 0 || !hasNextPage || isFetchingNextPage) return;
+    if (!hasNextPage || isFetchingNextPage) return;
+    if (visible.length === 0) {
+      if (posts.length > 0 && allHiddenLoads.current < 1) {
+        allHiddenLoads.current += 1;
+        onLoadMore();
+      }
+      return;
+    }
+    if (lastRendered < 0) return;
     if (lastRendered >= visible.length - 1 - columns * LOAD_AHEAD_ROWS) onLoadMore();
-  }, [lastRendered, visible.length, columns, hasNextPage, isFetchingNextPage, onLoadMore]);
+  }, [lastRendered, visible.length, posts.length, columns, hasNextPage, isFetchingNextPage, onLoadMore]);
 
   // Opening a post morphs its thumbnail into the viewer (View Transitions - lib/theme.ts). Images
   // only: the viewer's morph target is ZoomableImage's preview placeholder, videos have none.
@@ -450,13 +501,7 @@ export function PostGrid({
     quietFocus.current = false;
   }, []);
 
-  // Keep the ring valid when `visible` shrinks (blacklist toggle) without a remount.
-  useEffect(() => {
-    setFocusIndex((f) => (f == null ? null : visible.length === 0 ? null : Math.min(f, visible.length - 1)));
-  }, [visible.length]);
-
   // Viewer closed -> land the focus ring on the post you were last looking at.
-  const [flashIndex, setFlashIndex] = useState<number | null>(null);
   const prevViewerIndex = useRef(viewerIndex);
   useEffect(() => {
     const prev = prevViewerIndex.current;
@@ -465,15 +510,21 @@ export function PostGrid({
     setFocusIndex(prev);
     setFlashIndex(prev);
     containerRef.current?.focus({ preventScroll: true });
+  }, [viewerIndex, visible.length]);
+
+  // Clear the flash after its pulse. Its own effect: the timer used to live in the viewer-close
+  // effect above, whose cleanup also runs when `visible.length` changes - a page appending within
+  // the 1.4s (likely right after the reveal scroll) cancelled it and left the pulse stuck on.
+  useEffect(() => {
+    if (flashIndex == null) return;
     const t = window.setTimeout(() => setFlashIndex(null), FLASH_MS);
     return () => window.clearTimeout(t);
-  }, [viewerIndex, visible.length]);
+  }, [flashIndex]);
 
   // Bring the focused cell into view - once per focus change, so a later user scroll isn't yanked
   // back to the ring. Every cell's position is known up front (even far past the rendered range,
   // e.g. after paging ahead in the viewer), so this is a single direct scroll. Re-runs when the
   // layout changes so a ring set before the container had a width still gets revealed.
-  const revealedIndex = useRef<number | null>(null);
   const focusPos = focusIndex != null ? posOf(focusIndex) : undefined;
   useEffect(() => {
     if (focusIndex == null || revealedIndex.current === focusIndex) return;
@@ -714,6 +765,24 @@ export function PostGrid({
             <ArrowUp size={16} />
           </button>
         )}
+      </div>
+    )}
+    {loadError && (
+      <div
+        role="alert"
+        className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full
+                   bg-black/75 py-1 pl-3 pr-1 text-[11px] font-medium text-white shadow-lg"
+      >
+        <TriangleAlert size={13} className="text-amber-400" />
+        {loadError.message}
+        <button
+          type="button"
+          onClick={loadError.onRetry}
+          className="flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 hover:bg-white/25"
+        >
+          <RefreshCw size={11} />
+          Retry
+        </button>
       </div>
     )}
     </div>

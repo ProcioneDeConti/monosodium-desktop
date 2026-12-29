@@ -155,8 +155,14 @@ function PostThumbnailImpl({
   // (favourites, then id), keeping score + filetype.
   const showFavCount = cellWidthPx >= 200;
   const showId = cellWidthPx >= 160;
-  const [loaded, setLoaded] = useState(() => !!thumbUrl && loadedThumbUrls.has(thumbUrl));
-  const [errored, setErrored] = useState(false);
+  // Both keyed to the URL they happened on, not plain booleans: the URL can change under a mounted
+  // cell (a deleted post's recovered copy, or its small grid version, arriving), and a boolean
+  // carried over - "errored" from one CDN blip in particular - left the cell stuck on
+  // "unavailable" even once a working image was there to show.
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const [erroredUrl, setErroredUrl] = useState<string | null>(null);
+  const loaded = !!thumbUrl && (loadedUrl === thumbUrl || loadedThumbUrls.has(thumbUrl));
+  const errored = !!thumbUrl && erroredUrl === thumbUrl;
   // The hover action cluster is only mounted while the pointer is actually over this cell -
   // the grid keeps about a viewport-height either side of cells mounted, so a permanently-mounted
   // (just visually hidden) cluster meant thousands of extra nodes + SVG icons resident.
@@ -233,10 +239,10 @@ function PostThumbnailImpl({
             loading="lazy"
             draggable={false}
             onLoad={() => {
-              setLoaded(true);
-              if (thumbUrl) loadedThumbUrls.add(thumbUrl);
+              setLoadedUrl(thumbUrl);
+              loadedThumbUrls.add(thumbUrl);
             }}
-            onError={() => setErrored(true)}
+            onError={() => setErroredUrl(thumbUrl)}
             className={`h-full w-full object-cover transition-[opacity,transform,filter] duration-[250ms] ease-out
                         group-hover:scale-[1.02] ${loaded ? "opacity-100" : "opacity-0"}
                         ${selected ? "brightness-90" : ""}

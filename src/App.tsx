@@ -439,6 +439,8 @@ function App() {
     isFetchingNextPage,
     isLoading,
     isError,
+    isFetchNextPageError,
+    isRefetchError,
     error,
     refresh,
     isRefetching,
@@ -1057,7 +1059,9 @@ function App() {
             Loading posts…
           </span>
         </div>
-      ) : isError ? (
+      ) : isError && !data ? (
+        // Only when nothing loaded at all. A failed load-more or refresh keeps the posts already
+        // on screen (and your scroll position) - PostGrid shows a small retry banner instead.
         <EmptyState
           mascot="sad"
           icon={<TriangleAlert />}
@@ -1087,6 +1091,13 @@ function App() {
               isFetchingNextPage={isFetchingNextPage}
               hasNextPage={!!hasNextPage}
               onLoadMore={fetchNextPage}
+              loadError={
+                isFetchNextPageError
+                  ? { message: "Couldn't load more posts", onRetry: () => void fetchNextPage() }
+                  : isRefetchError
+                    ? { message: "Couldn't refresh", onRetry: () => void refresh() }
+                    : null
+              }
               onPostClick={openViewerAt}
               scrollKey={`${site}:${effectiveTags}`}
               viewerIndex={viewerIndex}

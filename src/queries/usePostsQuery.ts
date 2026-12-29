@@ -134,8 +134,15 @@ export async function fetchLogicalPage(
  *  With `false`, a load-more during any fetch just joins it instead. */
 export const LOAD_MORE_OPTIONS = { cancelRefetch: false } as const;
 
-export function postsQueryKey(site: Site, tags: string, blacklistSignature: string) {
-  return ["posts", site, tags, blacklistSignature] as const;
+/** The blacklist is deliberately *not* part of the key. It only decides how far a fetch hops past
+ *  fully-hidden raw pages; every page still keeps all its raw posts (hidden ones included), so
+ *  pages fetched under an older blacklist are just as valid. It used to be in the key, which made
+ *  any blacklist edit (a tag blacklisted from the viewer, or auto-sync merging in lines from the
+ *  Android app in the background) start a brand-new query: the grid unmounted behind "Loading
+ *  posts…", the open viewer closed, and every loaded page was thrown away. The queryFn always
+ *  reads the current blacklist, so later pages hop using the new one. */
+export function postsQueryKey(site: Site, tags: string) {
+  return ["posts", site, tags] as const;
 }
 
 export function usePostsQuery(
@@ -144,10 +151,6 @@ export function usePostsQuery(
   blacklistEntries: BlacklistEntries,
   enabled: boolean,
 ) {
-  // The blacklist's own content only affects which pages get auto-skipped during fetch, not the
-  // request itself - included in the key so editing it (Settings) starts a fresh, correctly
-  // re-filtered pagination sequence instead of mixing pages fetched under the old blacklist.
-  const blacklistSignature = blacklistEntries.map((e) => e.join(" ")).join("\n");
   const queryClient = useQueryClient();
 
   const username = useAccountStore((s) => s.accounts[site]?.username);
@@ -158,7 +161,7 @@ export function usePostsQuery(
   const isRandom = isRandomOrder(tags);
 
   // Mode in the key so signing in/out on a fav: view doesn't reuse pages from the other source.
-  const queryKey = [...postsQueryKey(site, tags, blacklistSignature), mode] as const;
+  const queryKey = [...postsQueryKey(site, tags), mode] as const;
 
   const query = useInfiniteQuery({
     queryKey,
