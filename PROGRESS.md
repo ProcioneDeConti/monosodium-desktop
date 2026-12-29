@@ -2518,3 +2518,11 @@ live call before implementing (per user instruction - no more guessing).
   `usePostsQuery` wraps `fetchNextPage` with `LOAD_MORE_OPTIONS` (`cancelRefetch: false`), so a
   load-more during a fetch joins it. Regression test in `usePostsQuery.test.ts` runs the race
   against real query-core (and shows the default option reproduces it).
+- [x] **Grid jumping to the top after blacklisting a tag** (unreleased) Blacklisting a tag from the
+  viewer (or toggling "Show blacklisted posts") often left the grid scrolled to the very top on
+  close. `PostGrid` jumped to the top whenever the *filtered* list shrank (meant for a refresh
+  replacing the list), and a blacklist edit shrinks it too. The replacement check now looks only at
+  the unfiltered `posts` (shorter, or a different first post). A filter-only change (same `posts`,
+  new `visible`) instead re-anchors: the topmost on-screen post (or the next still-shown one, if it
+  was just hidden) goes back to the same offset from the viewport top, in a layout effect before
+  paint. Not yet live-tested.

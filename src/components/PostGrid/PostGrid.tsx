@@ -221,22 +221,33 @@ export function PostGrid({
   );
 
   // Jump back to the top when the list is replaced rather than appended to: it shrank (refresh
-  // discarding every page but the first, a blacklist toggle), or its first post changed (a
-  // refresh that brought in new uploads usually comes back the *same* length, but pagination only
-  // ever appends, so a different first post means a replacement). Checked on the unfiltered
-  // `posts` so a blacklist toggle doesn't count twice. Otherwise you'd land on an arbitrary
-  // stretch of the new list. "Ref as previous-render memory", compared synchronously in render.
-  const prevVisibleLength = useRef(visible.length);
+  // discarding every page but the first), or its first post changed (a refresh that brought in
+  // new uploads usually comes back the *same* length, but pagination only ever appends, so a
+  // different first post means a replacement). Otherwise you'd land on an arbitrary stretch of
+  // the new list. Checked on the unfiltered `posts` only: a blacklist edit/toggle re-filters the
+  // same posts and keeps your place instead (anchoring below). "Ref as previous-render memory",
+  // compared synchronously in render.
+  const prevPostsLength = useRef(posts.length);
   const prevFirstId = useRef(posts[0]?.id);
   const resetNonce = useRef(0);
   if (
-    visible.length < prevVisibleLength.current ||
+    posts.length < prevPostsLength.current ||
     (prevFirstId.current !== undefined && posts[0]?.id !== prevFirstId.current)
   ) {
     resetNonce.current += 1;
   }
-  prevVisibleLength.current = visible.length;
+  prevPostsLength.current = posts.length;
   prevFirstId.current = posts[0]?.id;
+
+  // Same posts, different filter (blacklisting a tag from the viewer, the show-blacklisted toggle):
+  // every cell below the change shifts, so the raw scroll offset would now point at a different
+  // stretch of the grid. Tracked so the anchoring effect only acts on exactly that case.
+  const prevPosts = useRef(posts);
+  const prevVisible = useRef(visible);
+  const filterOnlyChange = useRef(false);
+  if (visible !== prevVisible.current) filterOnlyChange.current = posts === prevPosts.current;
+  prevPosts.current = posts;
+  prevVisible.current = visible;
 
   useLayoutEffect(() => {
     if (resetNonce.current > 0) containerRef.current?.scrollTo({ top: 0 });
@@ -283,6 +294,47 @@ export function PostGrid({
     const m = measurements[index];
     return m ? { top: m.start, left: m.lane * (colWidth + GUTTER_PX), height: m.size } : undefined;
   };
+
+  // Scroll anchor: the topmost on-screen post and how far below the viewport top it sits, plus
+  // the id list it was measured against. When a filter-only change re-flows the grid, put the
+  // same post (or, if it was just hidden, the next one after it that's still shown) back at the
+  // same spot. Both effects are layout effects in this order, so the restore reads the anchor
+  // from the previous commit and the new scrollTop is applied before paint.
+  const anchorRef = useRef<{ ids: number[]; index: number; delta: number } | null>(null);
+  const anchoredThisCommit = useRef(false);
+  useLayoutEffect(() => {
+    if (!filterOnlyChange.current) return;
+    filterOnlyChange.current = false;
+    const a = anchorRef.current;
+    const el = containerRef.current;
+    if (!a || !el || el.scrollTop <= 0) return;
+    const newIndexOf = new Map(layout.ids.map((id, i) => [id, i]));
+    for (let i = a.index; i < a.ids.length; i++) {
+      const j = newIndexOf.get(a.ids[i]);
+      const m = j == null ? undefined : virtualizer.measurementsCache[j];
+      if (!m) continue;
+      el.scrollTop = Math.max(0, m.start - a.delta);
+      anchoredThisCommit.current = true;
+      return;
+    }
+  }, [visible, layout, virtualizer]);
+
+  useLayoutEffect(() => {
+    // This commit's rendered range was computed for the pre-restore offset; the scroll event the
+    // restore fires re-renders and records a fresh anchor.
+    if (anchoredThisCommit.current) {
+      anchoredThisCommit.current = false;
+      return;
+    }
+    const el = containerRef.current;
+    if (!el || virtualItems.length === 0) return;
+    const top = el.scrollTop;
+    let best: (typeof virtualItems)[number] | undefined;
+    for (const v of virtualItems) {
+      if (v.end > top && (!best || v.start < best.start)) best = v;
+    }
+    if (best) anchorRef.current = { ids: layout.ids, index: best.index, delta: best.start - top };
+  });
 
   // Mascot "that's everything" - once per search, when the user has actually scrolled down to the
   // bottom of a result set with no further pages (a one-screen result doesn't count).
