@@ -2518,7 +2518,7 @@ live call before implementing (per user instruction - no more guessing).
   `usePostsQuery` wraps `fetchNextPage` with `LOAD_MORE_OPTIONS` (`cancelRefetch: false`), so a
   load-more during a fetch joins it. Regression test in `usePostsQuery.test.ts` runs the race
   against real query-core (and shows the default option reproduces it).
-- [x] **Grid jumping to the top after blacklisting a tag** (unreleased) Blacklisting a tag from the
+- [x] **Grid jumping to the top after blacklisting a tag** (v1.29.4) Blacklisting a tag from the
   viewer (or toggling "Show blacklisted posts") often left the grid scrolled to the very top on
   close. `PostGrid` jumped to the top whenever the *filtered* list shrank (meant for a refresh
   replacing the list), and a blacklist edit shrinks it too. The replacement check now looks only at
@@ -2526,7 +2526,7 @@ live call before implementing (per user instruction - no more guessing).
   new `visible`) instead re-anchors: the topmost on-screen post (or the next still-shown one, if it
   was just hidden) goes back to the same offset from the viewport top, in a layout effect before
   paint. Not yet live-tested.
-- [x] **Grid once-over: intermittent resets, stuck highlight, lost place** (unreleased)
+- [x] **Grid once-over: intermittent resets, stuck highlight, lost place** (v1.29.4)
   - **Blacklist edits restarted the whole search.** The blacklist was part of the posts query key,
     so any change (a tag blacklisted from the viewer, or auto-sync quietly merging lines from the
     Android app) started a new query. The grid unmounted behind "Loading posts…", the viewer
